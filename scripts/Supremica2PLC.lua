@@ -22,6 +22,23 @@ local GlobalActionMap = {}
 local SharedVariables = {}
 local Manager_variables = {}
 
+local InputUpdateErrors = {}
+local SeenInputUpdateErrors = {}
+
+local function checkInputUpdate(varName, sourceType)
+  if Variables and Variables[varName] and Variables[varName].is_input then
+    local autName = (CurrentEFA and CurrentEFA.name) or "unknown automaton"
+    local key = autName .. "|" .. varName .. "|" .. sourceType
+    if not SeenInputUpdateErrors[key] then
+      SeenInputUpdateErrors[key] = true
+      table.insert(InputUpdateErrors,
+        "  - '" .. varName .. "' in automaton '" .. autName .. "' (" .. sourceType .. ")")
+    end
+    return true
+  end
+  return false
+end
+
 local function loginfo(str) -- helper to write to log
   if str then log:info(str, 0) else log:info("nil string", 0) end
 end
@@ -424,7 +441,7 @@ end
 local function sanitizeMathExpression(expr)
     if not expr then return "" end
 	expr = expr:gsub("\\max", "max"):gsub("\\min", "min"):gsub("%%", " mod ")
-	local mathFuncs = {["min"]=true, ["max"]=true, ["abs"]=true, ["pow"]=true, ["sqrt"]=true, ["ceil"]=true, ["floor"]=true, ["round"]=true, ["sign"]=true, ["div"]=true, ["mod"]=true, ["true"]=true, ["false"]=true}
+	local mathFuncs = {["min"]=true, ["max"]=true, ["abs"]=true, ["pow"]=true, ["sqrt"]=true, ["ceil"]=true, ["floor"]=true, ["round"]=true, ["sign"]=true, ["div"]=true, ["mod"]=true, ["true"]=true, ["false"]=true, ["and"]=true, ["or"]=true, ["not"]=true}
     -- Find every individual word in the equation
     for w in expr:gmatch("([_:%a][_:%w%[%]]*)") do
         -- If the word is a raw number (like "1" or "24"), skip it completely!
@@ -517,6 +534,7 @@ local function preScanModel(project, efalist)
     local controllable, uncontrollable, arrayChildrenMap = {}, {}, {}
     local seenRawEvents = {}
     local varOwners = {} -- Tracks who owns variables for conflict detection
+	local primedGuardRecords = {}
 
     -- 1. Grab Base Event Declarations
     local eventDeclList = project:getEventDeclList()
@@ -577,7 +595,20 @@ local function preScanModel(project, efalist)
             local gablock = edge:getGuardActionBlock()
             if gablock then
                 local gatxt = gablock:toString():gsub("\n", ",")
-                local _, aexpr = gatxt:match("%[,(.*)%],{,(.*)},")
+                local gexpr, aexpr = gatxt:match("%[,(.*)%],{,(.*)},")
+				if gexpr and gexpr:find("'") then
+				  local pvars, seen = {}, {}
+				  for pvar_raw in gexpr:gmatch("([_:%a][_:%w%[%]]*)'") do
+				    local pvar = sanitize(pvar_raw, "variable")
+				    if not seen[pvar] then
+				      seen[pvar] = true
+				      table.insert(pvars, pvar)
+				    end
+				  end
+				  if #pvars > 0 then
+				    table.insert(primedGuardRecords, {efaName = efaName, events = currentEdgeEvents, vars = pvars})
+				  end
+				end
                 
                 if aexpr then
                     aexpr = aexpr:match("[{%s,]*(.+),}")
@@ -641,6 +672,27 @@ local function preScanModel(project, efalist)
             end
         end
     end
+	
+	for _, rec in ipairs(primedGuardRecords) do
+	  for _, pvar in ipairs(rec.vars) do
+	    local assignedSomewhere = false
+	    for _, evName in ipairs(rec.events) do
+	      if GlobalActionMap[evName] then
+	        for _, varMap in pairs(GlobalActionMap[evName]) do
+	          if varMap[pvar] then assignedSomewhere = true; break end
+	        end
+	      end
+	      if assignedSomewhere then break end
+	    end
+	    if not assignedSomewhere then
+	      if not varOwners[pvar] then
+	        varOwners[pvar] = rec.efaName
+	      elseif varOwners[pvar] ~= rec.efaName then
+	        SharedVariables[pvar] = true
+	      end
+	    end
+	  end
+	end
 
     -- Cleanup Array Parents
     for base, _ in pairs(arrayChildrenMap) do
@@ -880,7 +932,8 @@ end
 -- Probably have to sanitize identifiers here, and replace inline
 local function convertGuard(gstr)
   gstr = gstr:gsub("\\max", "max"):gsub("\\min", "min")
-  local mathFuncs = {["min"]=true, ["max"]=true, ["abs"]=true, ["pow"]=true, ["sqrt"]=true, ["ceil"]=true, ["floor"]=true, ["round"]=true, ["sign"]=true, ["div"]=true, ["mod"]=true, ["true"]=true, ["false"]=true}
+  local mathFuncs = {["min"]=true, ["max"]=true, ["abs"]=true, ["pow"]=true, ["sqrt"]=true, ["ceil"]=true, ["floor"]=true, ["round"]=true, ["sign"]=true, ["div"]=true, ["mod"]=true, ["true"]=true, ["false"]=true,
+    				["and"]=true, ["or"]=true, ["not"]=true}
   for w in gstr:gmatch(patterns.colonifier) do
 	local replacement = w
 	    
@@ -1443,20 +1496,22 @@ local function processAction(str, gastore)
 		local rhs = cap:sub(op_end + 1):match("^%s*(.-)%s*$")
 		
 	    lhs = sanitize(lhs, "variable")
-		rhs = sanitizeMathExpression(rhs)
-
-		
-	    local expr, newrhs = rewrites[op](lhs, rhs)
-	    local action, orph1 = prefixOwner(expr)
-	    assert(orph1, "22. orph1 nil")
-	    orphans = mergeOrphans(orphans, orph1)
-	    table.insert(gastore.actions, action)
-	    ownThisVariable(lhs)
-	    if newrhs then -- only when necessary
-	      local orph2 = addProtectiveGuards(lhs, newrhs, gastore)
-	      assert(orph2, "23. orph2 nil")
-	      orphans = mergeOrphans(orphans, orph2)
-	    end
+		if not checkInputUpdate(lhs, "action") then
+			rhs = sanitizeMathExpression(rhs)
+	
+			
+		    local expr, newrhs = rewrites[op](lhs, rhs)
+		    local action, orph1 = prefixOwner(expr)
+		    assert(orph1, "22. orph1 nil")
+		    orphans = mergeOrphans(orphans, orph1)
+		    table.insert(gastore.actions, action)
+		    ownThisVariable(lhs)
+		    if newrhs then -- only when necessary
+		      local orph2 = addProtectiveGuards(lhs, newrhs, gastore)
+		      assert(orph2, "23. orph2 nil")
+		      orphans = mergeOrphans(orphans, orph2)
+		    end
+		end
 	end
   end
   assert(orphans, "3. Oprhans nil!")
@@ -1537,91 +1592,300 @@ local function processGuard(str, gastore)
   ]]--
 end
 
+local function escapePattern(s)
+  return s:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+end
+
+-- Return all valid CIF literal values in a variable's domain
+local function getVariableDomain(varName)
+  local var = Variables and Variables[varName]
+  if not var then return nil end
+  if var.kind == IS_INTEGER or var.kind == IS_BINARY then
+    local nums = unfoldRange(var.range)
+    local vals = {}
+    for i = 1, #nums do vals[i] = tostring(nums[i]) end
+    return vals
+  elseif var.kind == IS_BOOL then
+    return {"true", "false"}
+  elseif var.kind == IS_ENUM then
+    return var.range
+  end
+  return nil
+end
+
+-- Evaluate a CIF guard if it contains only constants/enums/numbers; returns true, false, or nil (runtime-dependent)
+local function evalConstantExpr(expr)
+  if not expr or expr == "" then return nil end
+  if (" " .. expr .. " "):find("[^%w_]div[^%w_]") then return nil end
+
+  local evalEnv = {
+    min = math.min, max = math.max, abs = math.abs,
+    floor = math.floor, ceil = math.ceil
+  }
+  for e, _ in pairs(Enums) do evalEnv[e] = e end
+
+  local allowedKeywords = {
+    ["and"]=true, ["or"]=true, ["not"]=true,
+    ["true"]=true, ["false"]=true, ["mod"]=true
+  }
+  for w in expr:gmatch("([_%a][_%w%.]*)") do
+    if not allowedKeywords[w] and evalEnv[w] == nil then
+      return nil -- Runtime variable or location reference present
+    end
+  end
+
+  local luaExpr = " " .. expr .. " "
+  luaExpr = luaExpr:gsub("!=", "~=")
+  luaExpr = luaExpr:gsub("([^<>~=])=([^=])", "%1==%2")
+  luaExpr = luaExpr:gsub("([^%w_])mod([^%w_])", "%1%%%2")
+
+  local fn
+  if load and _VERSION ~= "Lua 5.1" then
+    fn = load("return (" .. luaExpr .. ")", "guard", "t", evalEnv)
+  else
+    fn = loadstring("return (" .. luaExpr .. ")")
+    if fn and setfenv then setfenv(fn, evalEnv) end
+  end
+  if not fn then return nil end
+
+  local ok, res = pcall(fn)
+  if ok and type(res) == "boolean" then return res end
+  return nil
+end
+
+local function stripOuterParens(s)
+  s = s:match("^%s*(.-)%s*$")
+  while s:sub(1, 1) == "(" and s:sub(-1) == ")" do
+    local depth, wrapsAll = 0, true
+    for i = 1, #s - 1 do
+      local c = s:sub(i, i)
+      if c == "(" then depth = depth + 1
+      elseif c == ")" then
+        depth = depth - 1
+        if depth == 0 then wrapsAll = false; break end
+      end
+    end
+    if wrapsAll then s = s:sub(2, -2):match("^%s*(.-)%s*$") else break end
+  end
+  return s
+end
+
+local function splitTopLevel(expr, opWord)
+  local parts, depth, startIdx, i, opLen = {}, 0, 1, 1, #opWord
+  while i <= #expr do
+    local c = expr:sub(i, i)
+    if c == "(" then depth = depth + 1
+    elseif c == ")" then depth = depth - 1
+    elseif depth == 0 and expr:sub(i, i + opLen - 1) == opWord then
+      local prev = (i > 1) and expr:sub(i - 1, i - 1) or " "
+      local nextc = (i + opLen <= #expr) and expr:sub(i + opLen, i + opLen) or " "
+      if not prev:match("[%w_]") and not nextc:match("[%w_]") then
+        table.insert(parts, expr:sub(startIdx, i - 1):match("^%s*(.-)%s*$"))
+        startIdx = i + opLen
+        i = startIdx - 1
+      end
+    end
+    i = i + 1
+  end
+  table.insert(parts, expr:sub(startIdx):match("^%s*(.-)%s*$"))
+  return parts
+end
+
+-- Simplifies mixed guards (e.g. "2 > 1 and y = 0" -> "y = 0") and prunes false branches
+local function simplifyAndEvalGuard(cifGuard)
+  local expr = stripOuterParens(cifGuard)
+  local fullVal = evalConstantExpr(expr)
+  if fullVal == false then return nil, false end
+  if fullVal == true then return "", true end
+
+  local orParts = splitTopLevel(expr, "or")
+  if #orParts > 1 then
+    local kept = {}
+    for _, part in ipairs(orParts) do
+      local subG, keep = simplifyAndEvalGuard(part)
+      if keep then
+        if subG == "" then return "", true end
+        table.insert(kept, subG)
+      end
+    end
+    if #kept == 0 then return nil, false end
+    return table.concat(kept, " or "), true
+  end
+
+  local andParts = splitTopLevel(expr, "and")
+  if #andParts > 1 then
+    local kept = {}
+    for _, part in ipairs(andParts) do
+      local subG, keep = simplifyAndEvalGuard(part)
+      if not keep then return nil, false end
+      if subG ~= "" then table.insert(kept, subG) end
+    end
+    if #kept == 0 then return "", true end
+    return table.concat(kept, " and "), true
+  end
+
+  return expr, true
+end
+
+-- Expands remaining unassigned primed variables over the Cartesian product of their domains
+local function expandNondetPrimedGuard(gexpr, nondetVars, gastore)
+  local orphans, domains = {}, {}
+
+  for i, varInfo in ipairs(nondetVars) do
+    ownThisVariable(varInfo.safeBase)
+    local dom = getVariableDomain(varInfo.safeBase)
+    assert(dom and #dom > 0, "No domain found for primed variable: " .. varInfo.safeBase)
+    domains[i] = dom
+  end
+
+  -- Convert to CIF syntax while keeping primes attached to sanitized variable names
+  local cifGuard = convertGuard(gexpr)
+  local gtable, atable, currentVals = {}, {}, {}
+
+  local function recurse(idx)
+    if idx > #nondetVars then
+      local padded = " " .. cifGuard .. " "
+      local actList = {}
+      for i, varInfo in ipairs(nondetVars) do
+        local val = currentVals[i]
+        local esc = escapePattern(varInfo.safeBase)
+        padded = padded:gsub("([^%w_%.])" .. esc .. "'", "%1" .. val)
+
+        local actExpr, actOrph = prefixOwner(varInfo.safeBase .. " := " .. val)
+        orphans = mergeOrphans(orphans, actOrph)
+        table.insert(actList, actExpr)
+      end
+
+      local cleanGuard, keep = simplifyAndEvalGuard(padded:sub(2, -2))
+      if keep then
+        if cleanGuard ~= "" then
+          local prefixed, gOrph = prefixOwner(cleanGuard)
+          orphans = mergeOrphans(orphans, gOrph)
+          table.insert(gtable, "(" .. prefixed .. ")")
+        else
+          table.insert(gtable, "")
+        end
+        table.insert(atable, table.concat(actList, ", "))
+      end
+      return
+    end
+
+    for _, val in ipairs(domains[idx]) do
+      currentVals[idx] = val
+      recurse(idx + 1)
+    end
+  end
+
+  recurse(1)
+
+  -- Plug directly into existing addEdges() multi-edge table pipeline
+  table.insert(gastore.guards, gtable)
+  table.insert(gastore.actions, atable)
+  return orphans
+end
+
 -- SMART CONVERSION: Substitute based on Global Event Map
 local function smartProcessPrimedGuard(gexpr, cevents, uevents, gastore, localDict)
   local newGuard = gexpr
-  
+  local nondetVars = {}
+  local extraOrphans = {}
+  local seenPrimed = {}
+
   local allEvents = {}
   for _, ev in ipairs(cevents) do table.insert(allEvents, ev) end
   for _, ev in ipairs(uevents) do table.insert(allEvents, ev) end
-  
-  for baseVar in gexpr:gmatch("([_%a][_%w]*)'") do
+
+  for baseVar in gexpr:gmatch("([_:%a][_:%w%[%]]*)'") do
     local safeBase = sanitize(baseVar, "variable")
-    local primedVar = baseVar .. "'" 
-	
-	local op, rhs = newGuard:match(primedVar .. "%s*([=!<>]+)%s*([%-%w_]+)")
-	local escapedRhs = rhs and rhs:gsub("%-", "%%-") or nil
-	
-	local cifOp = op
-	if op == "==" then cifOp = "=" end
-    
-    local substitutionMath = nil
-    local substitutionParts = {}
-    
-    -- PRIORITY 1: Check the local edge's action first
-    if localDict and localDict[safeBase] then
-	  if op and rhs then
-		table.insert(substitutionParts, "(" .. localDict[safeBase] .. " " .. cifOp .. " " .. rhs .. ")")
-	  else
-        table.insert(substitutionParts, "(" .. localDict[safeBase] .. ")")
-	  end
-    else
-      -- PRIORITY 2: Check global map for external automata
-      for _, evName in ipairs(allEvents) do
-        if GlobalActionMap[evName] then
-          for efaName, varMap in pairs(GlobalActionMap[evName]) do
-            if efaName ~= CurrentEFA.name and varMap[safeBase] then
-              local actionList = varMap[safeBase]
-              
-              -- YOUR BRILLIANT LOGIC: Only one action = no location check needed!
-              if #actionList == 1 then
-				if op and rhs then
-				  table.insert(substitutionParts, "(" .. actionList[1].math .. " " .. cifOp .. " " .. rhs .. ")")
-				else
-                  table.insert(substitutionParts, "(" .. actionList[1].math .. ")")
-				end
-              else
-                -- Multiple actions = check the location
-                for _, act in ipairs(actionList) do
-				  if op and rhs then
-					table.insert(substitutionParts, "(" .. efaName .. "." .. act.location .. " and (" .. act.math .. " " .. cifOp .. " " .. rhs .. "))")
-				  else
-                    table.insert(substitutionParts, "(" .. efaName .. "." .. act.location .. " and (" .. act.math .. "))")
-				  end
+    if not seenPrimed[safeBase] then
+      seenPrimed[safeBase] = true
+      local primedVar = baseVar .. "'"
+      local escPrimed = escapePattern(primedVar)
+
+      local op, rhs = newGuard:match(escPrimed .. "%s*([=!<>]+)%s*([%-%w_]+)")
+      local escapedRhs = rhs and escapePattern(rhs) or nil
+      local cifOp = (op == "==") and "=" or op
+
+      local substitutionParts = {}
+
+      -- PRIORITY 1: Check the local edge's action first
+      if localDict and localDict[safeBase] then
+        if op and rhs then
+          table.insert(substitutionParts, "(" .. localDict[safeBase] .. " " .. cifOp .. " " .. rhs .. ")")
+        else
+          table.insert(substitutionParts, "(" .. localDict[safeBase] .. ")")
+        end
+      else
+        -- PRIORITY 2: Check global map for external automata
+        for _, evName in ipairs(allEvents) do
+          if GlobalActionMap[evName] then
+            for efaName, varMap in pairs(GlobalActionMap[evName]) do
+              if efaName ~= CurrentEFA.name and varMap[safeBase] then
+                local actionList = varMap[safeBase]
+                if #actionList == 1 then
+                  if op and rhs then
+                    table.insert(substitutionParts, "(" .. actionList[1].math .. " " .. cifOp .. " " .. rhs .. ")")
+                  else
+                    table.insert(substitutionParts, "(" .. actionList[1].math .. ")")
+                  end
+                else
+                  for _, act in ipairs(actionList) do
+                    if op and rhs then
+                      table.insert(substitutionParts, "(" .. efaName .. "." .. act.location .. " and (" .. act.math .. " " .. cifOp .. " " .. rhs .. "))")
+                    else
+                      table.insert(substitutionParts, "(" .. efaName .. "." .. act.location .. " and (" .. act.math .. "))")
+                    end
+                  end
                 end
               end
             end
           end
+          if #substitutionParts > 0 then break end
         end
-		if #substitutionParts > 0 then break end
       end
-    end
-    
-    if #substitutionParts > 0 then
-      -- Join multiple possibilities with OR
-      substitutionMath = table.concat(substitutionParts, " or ")
-	  if op and rhs then
-		local escapePattern = primedVar .. "%s*" .. op .. "%s*" .. escapedRhs
-		newGuard = newGuard:gsub(escapePattern, "(" .. substitutionMath .. ")")
-	  else
-      	newGuard = newGuard:gsub(primedVar, "(" .. substitutionMath .. ")")
-	  end
-    else
-      -- PRIORITY 3: Orphan handling
-      local eqPattern = primedVar .. "%s*==%s*([%-%w_]+)"
-      local eqMatch = newGuard:match(eqPattern)
-      
-      if eqMatch then
-        table.insert(gastore.actions, safeBase .. " := " .. eqMatch)
-		ownThisVariable(safeBase)
-        newGuard = newGuard:gsub(primedVar .. "%s*==%s*[%-%w_]+'?", "true")
+
+      if #substitutionParts > 0 then
+        local substitutionMath = table.concat(substitutionParts, " or ")
+        if op and rhs then
+          newGuard = newGuard:gsub(escPrimed .. "%s*" .. escapePattern(op) .. "%s*" .. escapedRhs, "(" .. substitutionMath .. ")")
+        else
+          newGuard = newGuard:gsub(escPrimed, "(" .. substitutionMath .. ")")
+        end
       else
-        newGuard = newGuard:gsub(primedVar, baseVar)
+		if checkInputUpdate(safeBase, "primed guard") then
+          newGuard = newGuard:gsub(escPrimed, baseVar)
+        else
+        -- PRIORITY 3: Unassigned primed variable
+        local hasDisjunction = (newGuard:find("|", 1, true) ~= nil)
+                            or ((" " .. newGuard .. " "):find("[^%w_]or[^%w_]") ~= nil)
+        local _, primeCount = (" " .. newGuard .. " "):gsub("[^%w_%.]" .. escPrimed, "")
+        local eqMatch, trailing = newGuard:match(escPrimed .. "%s*==%s*([%-%w_]+)(%s*'?)")
+        local rhsIsPrimed = trailing and trailing:find("'", 1, true) ~= nil
+
+        if eqMatch and not hasDisjunction and primeCount == 1 and not rhsIsPrimed then
+          -- PRIORITY 3a: Single deterministic equality -> direct CIF assignment
+          local eqRhs = sanitizeMathExpression(eqMatch)
+          ownThisVariable(safeBase)
+          local actExpr, actOrph = prefixOwner(safeBase .. " := " .. eqRhs)
+          extraOrphans = mergeOrphans(extraOrphans, actOrph)
+          table.insert(gastore.actions, actExpr)
+          local protOrph = addProtectiveGuards(safeBase, eqRhs, gastore)
+          extraOrphans = mergeOrphans(extraOrphans, protOrph)
+          newGuard = newGuard:gsub(escPrimed .. "%s*==%s*" .. escapePattern(eqMatch), "true")
+        else
+          -- PRIORITY 3b: Unassigned inequality / disjunction -> expand nondeterministically
+          table.insert(nondetVars, {baseVar = baseVar, safeBase = safeBase})
+        end
       end
     end
   end
-  newGuard = newGuard:gsub("'", "")
-  return newGuard
+end
+
+  -- Only strip leftover primes if nothing needs nondeterministic expansion
+  if #nondetVars == 0 then
+    newGuard = newGuard:gsub("'", "")
+  end
+  return newGuard, nondetVars, extraOrphans
 end
 
 local function processGuardAction(gablock, cevs, uevs)
@@ -1637,9 +1901,9 @@ local function processGuardAction(gablock, cevs, uevs)
       local isRealBool = false
       
       if Variables and Variables[baseVar] and Variables[baseVar].decl then
-          if Variables[baseVar].decl:find("bool") then
-              isRealBool = true
-          end
+		if Variables and Variables[baseVar] and Variables[baseVar].kind == IS_BOOL then
+		  isRealBool = true
+		end
       end
       
       if isRealBool then
@@ -1736,6 +2000,38 @@ local function processGuardAction(gablock, cevs, uevs)
 	        clause = clause:gsub("!%s*([a-zA-Z_][%w_%.%[%]]*)", function(v)
 	            return resolveNaked(v, true)
 	        end)
+			
+			local offset_lit = 1
+            while true do
+                -- Find '0' or '1' anywhere in the clause
+                local s, e, literal = clause:find("([01])", offset_lit)
+                if not s then break end
+                
+                local pre = clause:sub(1, s - 1)
+                local post = clause:sub(e + 1)
+                local pre_char = pre:match("([^%s])%s*$")
+                local post_char = post:match("^%s*([^%s])")
+                
+                -- Check if it is part of a word/number (e.g., '10', 'var1', '1var')
+                local is_word_part = false
+                if pre_char and pre_char:match("[%w_%.]") then is_word_part = true end
+                if post_char and post_char:match("[%w_%.]") then is_word_part = true end
+                
+                if not is_word_part then
+                    local comp_chars = {
+                      ["="]=true, ["<"]=true, [">"]=true, ["!"]=true,
+                      ["+"]=true, ["-"]=true, ["*"]=true, ["/"]=true, ["%"]=true, ["'"]=true
+                    }
+                    
+                    -- If it does not touch a math comparison, it is a naked literal!
+                    if not ((pre_char and comp_chars[pre_char]) or (post_char and comp_chars[post_char])) then
+                        local replacement = (literal == "1") and "true" or "false"
+                        clause = clause:sub(1, s - 1) .. replacement .. clause:sub(e + 1)
+                        e = s - 1 + #replacement
+                    end
+                end
+                offset_lit = e + 1
+            end
 	        
 	        -- B) Handle positive naked variables embedded inside larger sentences
 	        local offset = 1
@@ -1791,18 +2087,25 @@ local function processGuardAction(gablock, cevs, uevs)
   end
 
   -- --- NEW SMART LOGIC INTERCEPTION ---
-  if gexpr and gexpr:find("'") then
-	local localDict = buildLocalActionDictionary(aexpr)
-	gexpr = smartProcessPrimedGuard(gexpr, cevs, uevs, gastore, localDict)
-  end
-  -- ------------------------------------
+  local nondetVars = {}
+    local orphPrime = {}
+    if gexpr and gexpr:find("'") then
+      local localDict = buildLocalActionDictionary(aexpr)
+      gexpr, nondetVars, orphPrime = smartProcessPrimedGuard(gexpr, cevs, uevs, gastore, localDict)
+    end
+    -- ------------------------------------
 
-  local orph1 = processGuard(gexpr, gastore) 
-  assert(orph1, "657: orph1 is nil")
-  local orph2 = processAction(aexpr, gastore) 
-  assert(orph2, "658: orph2 is nil")
-  local orphans = mergeOrphans(orph1, orph2)
-  assert(orphans, "6. Oprhans nil!")
+    local orph1
+    if #nondetVars > 0 then
+      orph1 = expandNondetPrimedGuard(gexpr, nondetVars, gastore)
+    else
+      orph1 = processGuard(gexpr, gastore)
+    end
+    assert(orph1, "657: orph1 is nil")
+    local orph2 = processAction(aexpr, gastore)
+    assert(orph2, "658: orph2 is nil")
+    local orphans = mergeOrphans(mergeOrphans(orph1, orph2), orphPrime)
+    assert(orphans, "6. Orphans nil!")
   
   return gastore.guards, gastore.actions, orphans
 end
@@ -1977,8 +2280,11 @@ local function findTables(gset, aset)
 end
 -- Create a new table and insert elem into it
 local function doInsert(tab, elem)
-  local newtab = {table.unpack(tab)} -- copy, we know the elements are not tables
-  newtab[#newtab+1] = elem
+  local newtab = {}
+  for i = 1, #tab do newtab[i] = tab[i] end
+  if elem and elem ~= "" then
+    newtab[#newtab + 1] = elem
+  end
   return newtab
 end
   
@@ -2377,6 +2683,17 @@ local function processModule()
 	--end
     Storage[#Storage+1] = CurrentEFA
   end
+  
+  if #InputUpdateErrors > 0 then
+      showIssueDialog(
+        "Cannot Export to PLC: Input Boolean Updated",
+        "Input booleans are controlled externally (e.g., by the simulation) and cannot be updated in Supremica.\n\n" ..
+        "Remove the following updates before exporting to PLC:\n" ..
+        table.concat(InputUpdateErrors, "\n")
+      )
+      textframe:dispose()
+      return
+    end
   
   -- Here, some variables may not be owned by any EFA. This is not allowed in CIF
   -- So we go through all variables and assign orphans to an arbitrary EFA
