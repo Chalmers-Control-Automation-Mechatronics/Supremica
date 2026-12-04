@@ -105,6 +105,7 @@ public class CompositionalSelectionHeuristicFactory
     register(MinF);
     register(MinS);
     register(MinSync);
+    register(MinSyncMinF);
   }
 
 
@@ -273,6 +274,36 @@ public class CompositionalSelectionHeuristicFactory
       heuristics[1] = MaxL.createBaseHeuristic();
       heuristics[2] = MaxC.createBaseHeuristic();
       heuristics[3] = MinE.createBaseHeuristic();
+
+      final ChainSelectionHeuristic<Candidate> chain =
+        new ChainSelectionHeuristic<>(heuristics);
+      final SelectionHeuristic<Candidate> minS = MinS.createBaseHeuristic();
+      chain.setPreOrder(minS);
+      return chain;
+    }
+  };
+
+
+  public static final SelectionHeuristicCreator MinSyncMinF =
+    new SelectionHeuristicCreator("MinSyncMinF")
+  {
+    @Override
+    SelectionHeuristic<Candidate> createBaseHeuristic()
+    {
+      return new SelectionHeuristicMinSyncMinF();
+    }
+
+    @Override
+    SelectionHeuristic<Candidate> createChainHeuristic()
+    {
+      @SuppressWarnings("unchecked")
+      final SelectionHeuristic<Candidate>[] heuristics =
+        new SelectionHeuristic[4];
+      heuristics[0] = MinSyncMinF.createBaseHeuristic();
+      heuristics[1] = MaxL.createBaseHeuristic();
+      heuristics[2] = MaxC.createBaseHeuristic();
+      heuristics[3] = MinE.createBaseHeuristic();
+
       final ChainSelectionHeuristic<Candidate> chain =
         new ChainSelectionHeuristic<>(heuristics);
       final SelectionHeuristic<Candidate> minS = MinS.createBaseHeuristic();
@@ -308,6 +339,7 @@ public class CompositionalSelectionHeuristicFactory
     @Override
     public double getHeuristicValue(final Candidate candidate)
     {
+      //System.out.println("Running MaxL");
       return - (double) candidate.getLocalEventCount() /
                candidate.getNumberOfEvents();
     }
@@ -462,6 +494,107 @@ public class CompositionalSelectionHeuristicFactory
     //# Data Members
     private AbstractCompositionalModelAnalyzer mAnalyzer;
     private int mStateLimit;
+  }
+
+
+//#########################################################################
+  //# Inner Class SelectionHeuristicMinSyncMinF
+  public static class SelectionHeuristicMinSyncMinF
+    extends NumericSelectionHeuristic<Candidate>
+  {
+    //#######################################################################
+    //# Overrides for NumericSelectionHeuristic<Candidate>
+    @Override
+    public void setContext(final Object context)
+    {
+      mAnalyzer = (AbstractCompositionalModelAnalyzer) context;
+      mHardStateLimit = mAnalyzer.getCurrentInternalStateLimit();
+      mBestScore = Double.POSITIVE_INFINITY;
+    }
+
+    @Override
+    public double getHeuristicValue(final Candidate candidate)
+    {
+      final List<AutomatonProxy> automata = candidate.getAutomata();
+      final Collection<AutomatonProxy> frontier = new THashSet<AutomatonProxy>();
+      final Collection<EventProxy> local = candidate.getLocalEvents();
+      final Collection<EventProxy> shared = new THashSet<EventProxy>();
+      for (final AutomatonProxy aut : automata) {
+        for (final EventProxy event : aut.getEvents()) {
+          final AbstractCompositionalModelAnalyzer.EventInfo info =
+            mAnalyzer.getEventInfo(event);
+          if (info != null && !local.contains(event) && shared.add(event)) {
+            for (final AutomatonProxy other : info.getSortedAutomataList()) {
+              if (!automata.contains(other)) {
+                frontier.add(other);
+              }
+            }
+          }
+        }
+      }
+      final double penalty = 1.0 + frontier.size();
+
+      // Determine the effective node limit for this candidate
+      int effectiveLimit = mHardStateLimit;
+      if (mBestScore < Double.POSITIVE_INFINITY) {
+        final int scoreBasedLimit = (int) Math.floor(mBestScore / penalty);
+        if (scoreBasedLimit < effectiveLimit) {
+          effectiveLimit = scoreBasedLimit;
+        }
+      }
+
+      // Prune immediately if even a 1-state product cannot beat/tie mBestScore
+      if (effectiveLimit < 1) {
+        return Double.POSITIVE_INFINITY;
+      }
+
+      final MonolithicSynchronousProductBuilder syncBuilder =
+        mAnalyzer.getSynchronousProductBuilder();
+      syncBuilder.setNodeLimit(effectiveLimit);
+      syncBuilder.setDetailedOutputEnabled(false);
+      syncBuilder.setStateCallback(null);
+      final List<EventProxy> empty = Collections.emptyList();
+      syncBuilder.setPropositions(empty);
+      //final List<AutomatonProxy> automata = candidate.getAutomata();
+      final ProductDESProxy des = mAnalyzer.createProductDESProxy(automata);
+      syncBuilder.setModel(des);
+      try {
+        syncBuilder.run();
+        final AnalysisResult result = syncBuilder.getAnalysisResult();
+        final double dsize = result.getTotalNumberOfStates();
+        final double totalScore = dsize * penalty;
+        if (totalScore < mBestScore) {
+          mBestScore = totalScore;
+        }
+        return totalScore;
+      } catch (final OutOfMemoryError error) {
+        final Logger logger = LogManager.getLogger();
+        logger.debug("<out of memory>");
+        return Double.POSITIVE_INFINITY;
+      } catch (final OverflowException overflow) {
+        return Double.POSITIVE_INFINITY;
+      } catch (final AnalysisException exception) {
+        throw exception.getRuntimeException();
+      } finally {
+        final CompositionalAnalysisResult stats = mAnalyzer.getAnalysisResult();
+        final SynchronousProductResult result = syncBuilder.getAnalysisResult();
+        stats.addSynchronousProductAnalysisResult(result);
+      }
+    }
+
+    @Override
+    protected void reset()
+    {
+      super.reset();
+      mHardStateLimit = mAnalyzer.getCurrentInternalStateLimit();
+      mBestScore = Double.POSITIVE_INFINITY;
+    }
+
+  //#######################################################################
+    //# Data Members
+    private AbstractCompositionalModelAnalyzer mAnalyzer;
+    private int mHardStateLimit;
+    private double mBestScore;
   }
 
 }

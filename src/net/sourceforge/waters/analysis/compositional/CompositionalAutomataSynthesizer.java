@@ -102,6 +102,8 @@ import org.apache.logging.log4j.Logger;
  * @author Sahar Mohajerani, Robi Malik
  */
 
+
+
 public class CompositionalAutomataSynthesizer
   extends AbstractCompositionalSynthesizer
 {
@@ -587,8 +589,10 @@ public class CompositionalAutomataSynthesizer
   protected boolean doMonolithicAnalysis(final List<AutomatonProxy> automata)
     throws AnalysisException
   {
+
     AutomatonProxy automaton = null;
     switch (automata.size()) {
+
     case 0:
       return true;
     case 1:

@@ -119,7 +119,18 @@ import org.apache.logging.log4j.Logger;
 public abstract class AbstractCompositionalModelAnalyzer
   extends AbstractModelAnalyzer
 {
-
+  public java.util.List<String> abstractionPlotData = new java.util.ArrayList<>();
+  public java.util.List<Double> stepAbstractionPercentages = new java.util.ArrayList<>();
+  public java.util.List<Double> stepIntermediateStates = new java.util.ArrayList<>();
+  public int abstractionStepCount = 0;
+  public int attemptedStepCount = 0;
+  public int stepsWithLocalEventCount = 0;
+  public double totalAbstractionPercentage = 0.0;
+  public int clusterCallCount = 0;
+  public int clusterFallbackCount = 0;
+  public double sumIntermediateStateSpace = 0.0;
+  public double maxIntermediateStateSpace = 0.0;
+  public boolean StartedAbstraction = false;
   //#########################################################################
   //# Constructors
   /**
@@ -1013,6 +1024,9 @@ public abstract class AbstractCompositionalModelAnalyzer
             }
             try {
               mMayBeSplit = false;
+              if (!StartedAbstraction) {
+                StartedAbstraction = true;
+              }
               applyCandidate(candidate);
               cancheck = true;
             } catch (final OverflowException overflow) {
@@ -1022,6 +1036,7 @@ public abstract class AbstractCompositionalModelAnalyzer
               candidates.remove(candidate);
               continue;
             }
+
             if (simplify()) {
               if (result.isFinished()) {
                 break outer;
@@ -1029,6 +1044,7 @@ public abstract class AbstractCompositionalModelAnalyzer
                 continue outer;
               }
             }
+
             candidates = mPreselectingHeuristic.findCandidates();
           }
           try {
@@ -2430,6 +2446,10 @@ public abstract class AbstractCompositionalModelAnalyzer
       register(MaxS);
       register(MinT);
       register(Pairs);
+//      register(ClusteredMaxS);
+//      register(ClusteredMinT);
+//      register(ClusteredPairs);
+//      register(ClusteredMustL);
     }
 
     //#######################################################################
@@ -2495,6 +2515,52 @@ public abstract class AbstractCompositionalModelAnalyzer
       return analyzer.new HeuristicMustL();
     }
   };
+
+//  public static final PreselectingMethod ClusteredMustL =
+//    new PreselectingMethod("ClusteredMustL")
+//  {
+//    @Override
+//    PreselectingHeuristic createHeuristic
+//      (final AbstractCompositionalModelAnalyzer analyzer)
+//    {
+//      return analyzer.new HeuristicClusteredMustL();
+//    }
+//  };
+//
+//
+//    public static final PreselectingMethod ClusteredMinT =
+//      new PreselectingMethod("ClusteredMinT")
+//      {
+//      @Override
+//      PreselectingHeuristic createHeuristic
+//      (final AbstractCompositionalModelAnalyzer analyzer)
+//      {
+//      return analyzer.new HeuristicClusteredMinT();
+//      }
+//      };
+//
+//    public static final PreselectingMethod ClusteredMaxS =
+//      new PreselectingMethod("ClusteredMaxS")
+//      {
+//      @Override
+//      PreselectingHeuristic createHeuristic
+//      (final AbstractCompositionalModelAnalyzer analyzer)
+//      {
+//      return analyzer.new HeuristicClusteredMaxS();
+//      }
+//      };
+//
+//
+//    public static final PreselectingMethod ClusteredPairs =
+//      new PreselectingMethod("ClusteredPairs")
+//      {
+//      @Override
+//      PreselectingHeuristic createHeuristic
+//      (final AbstractCompositionalModelAnalyzer analyzer)
+//      {
+//      return analyzer.new HeuristicClusteredPairs();
+//      }
+//      };
 
   /**
    * The preselecting method that considers every pair of automata that
@@ -3077,6 +3143,224 @@ public abstract class AbstractCompositionalModelAnalyzer
       return candidates;
     }
   }
+
+//# Inner Class HeuristicClusteredMustL
+//  private class HeuristicClusteredMustL
+//    extends AbstractClusteredHeuristic
+//  {
+//    @Override
+//    protected void addClusterCandidates(
+//      final List<AutomatonProxy> cluster, final List<Candidate> candidates)
+//    {
+//      if (cluster.size() < 2) {
+//        return;
+//      }
+//      final Set<AutomatonProxy> clusterSet = new THashSet<>(cluster);
+//      final Set<EventProxy> checkedEvents = new THashSet<>();
+//      final Set<List<AutomatonProxy>> found = new THashSet<>();
+//
+//      for (final AutomatonProxy aut : cluster) {
+//        for (final EventProxy event : aut.getEvents()) {
+//          if (checkedEvents.add(event)) {
+//            final EventInfo info = mEventInfoMap.get(event);
+//            if (info != null &&
+//                info.getNumberOfAutomata() > 1 &&
+//                info.getNumberOfAutomata() <= clusterSet.size()) {
+//              final List<AutomatonProxy> list = info.getSortedAutomataList();
+//              if (clusterSet.containsAll(list) &&
+//                  isPermissibleCandidate(list) &&
+//                  found.add(list)) {
+//                final Set<EventProxy> localEvents = identifyLocalEvents(list);
+//                final Candidate candidate = new Candidate(list, localEvents);
+//                candidates.add(candidate);
+//              }
+//            }
+//          }
+//        }
+//      }
+//    }
+//
+//    @Override
+//    protected PreselectingHeuristic getFallbackHeuristic()
+//    {
+//      return new HeuristicMustL();
+//    }
+//  }
+
+
+
+
+
+// Possible Clustering Preheuristics. Did not prove to be beneficial, however, with a different setup, it could perhaps be used.
+// At this point, it clusters the components, and then applies the exisiting preheuristics only within a cluster.
+//#########################################################################
+//  //# Inner Class AbstractClusteredHeuristic
+//  private abstract class AbstractClusteredHeuristic
+//    implements PreselectingHeuristic
+//  {
+//    protected static final double BETA = 2.5;
+//
+//    @Override
+//    public List<Candidate> findCandidates()
+//    {
+//      final List<Candidate> candidates = new LinkedList<>();
+//      final List<AutomatonProxy> activeAutomata = getCurrentAutomata();
+//
+//      // 1. Cluster the current automata
+//      final Map<AutomatonProxy, Integer> clusterMap =
+//        AutomataMarkovClusterer.clusterAutomata(activeAutomata, BETA);
+//
+//      // 2. Group automata by Cluster ID
+//      final Map<Integer, List<AutomatonProxy>> clustersById = new HashMap<>();
+//      for (final AutomatonProxy aut : activeAutomata) {
+//        final Integer cId = clusterMap.getOrDefault(aut, 0);
+//        clustersById.computeIfAbsent(cId, k -> new ArrayList<>()).add(aut);
+//      }
+//
+//      // 3. Run the specific heuristic inside each cluster
+//      for (final List<AutomatonProxy> cluster : clustersById.values()) {
+//        if (cluster.size() > 1) {
+//          addClusterCandidates(cluster, candidates);
+//        }
+//      }
+//
+//      if (StartedAbstraction) {
+//        clusterCallCount++;
+//      }
+//
+//      // 4. Fallback if all clusters are size 1 or yielded no valid candidates
+//      if (candidates.isEmpty() && activeAutomata.size() > 1) {
+//        if (StartedAbstraction) {
+//        clusterFallbackCount++;
+//        }
+//        return getFallbackHeuristic().findCandidates();
+//      }
+//
+//      return candidates;
+//    }
+//
+//    protected abstract void addClusterCandidates(
+//      List<AutomatonProxy> cluster, List<Candidate> candidates);
+//
+//    protected abstract PreselectingHeuristic getFallbackHeuristic();
+//
+//    protected void pairAutomaton(final AutomatonProxy chosenAut,
+//                                 final Collection<AutomatonProxy> automata,
+//                                 final List<Candidate> candidates)
+//    {
+//      final Set<EventProxy> chosenEvents =
+//        new THashSet<>(chosenAut.getEvents());
+//      for (final AutomatonProxy aut : automata) {
+//        if (aut != chosenAut && synchronises(chosenEvents, aut.getEvents())) {
+//          addIfPermissible(chosenAut, aut, candidates);
+//        }
+//      }
+//    }
+//
+//    protected void addIfPermissible(final AutomatonProxy aut1,
+//                                    final AutomatonProxy aut2,
+//                                    final List<Candidate> candidates)
+//    {
+//      final List<AutomatonProxy> pair = new ArrayList<>(2);
+//      if (aut1.compareTo(aut2) < 0) {
+//        pair.add(aut1);
+//        pair.add(aut2);
+//      } else {
+//        pair.add(aut2);
+//        pair.add(aut1);
+//      }
+//      if (isPermissibleCandidate(pair)) {
+//        final Set<EventProxy> localEvents = identifyLocalEvents(pair);
+//        candidates.add(new Candidate(pair, localEvents));
+//      }
+//    }
+//
+//    protected boolean synchronises(final Set<EventProxy> set,
+//                                   final Collection<EventProxy> collection)
+//    {
+//      final KindTranslator translator = getKindTranslator();
+//      for (final EventProxy event : collection) {
+//        if (translator.getEventKind(event) != EventKind.PROPOSITION &&
+//            set.contains(event)) {
+//          return true;
+//        }
+//      }
+//      return false;
+//    }
+//  }
+
+  //#########################################################################
+  //# Inner Class HeuristicClusteredPairs
+//  private class HeuristicClusteredPairs
+//    extends AbstractClusteredHeuristic
+//  {
+//    @Override
+//    protected void addClusterCandidates(
+//      final List<AutomatonProxy> cluster, final List<Candidate> candidates)
+//    {
+//      final int size = cluster.size();
+//      for (int i = 0; i < size; i++) {
+//        final AutomatonProxy aut1 = cluster.get(i);
+//        final Set<EventProxy> events1 = new THashSet<>(aut1.getEvents());
+//        for (int j = i + 1; j < size; j++) {
+//          final AutomatonProxy aut2 = cluster.get(j);
+//          if (synchronises(events1, aut2.getEvents())) {
+//            addIfPermissible(aut1, aut2, candidates);
+//          }
+//        }
+//      }
+//    }
+//
+//    @Override
+//    protected PreselectingHeuristic getFallbackHeuristic()
+//    {
+//      return new HeuristicPairs();
+//    }
+//  }
+//
+//  //#########################################################################
+//  //# Inner Class HeuristicClusteredMaxS
+//  private class HeuristicClusteredMaxS
+//    extends AbstractClusteredHeuristic
+//  {
+//    private final Comparator<AutomatonProxy> mComparator = new HeuristicMaxS();
+//
+//    @Override
+//    protected void addClusterCandidates(
+//      final List<AutomatonProxy> cluster, final List<Candidate> candidates)
+//    {
+//      final AutomatonProxy chosenAut = Collections.min(cluster, mComparator);
+//      pairAutomaton(chosenAut, cluster, candidates);
+//    }
+//
+//    @Override
+//    protected PreselectingHeuristic getFallbackHeuristic()
+//    {
+//      return new HeuristicMaxS();
+//    }
+//  }
+//
+//  //#########################################################################
+//  //# Inner Class HeuristicClusteredMinT
+//  private class HeuristicClusteredMinT
+//    extends AbstractClusteredHeuristic
+//  {
+//    private final Comparator<AutomatonProxy> mComparator = new HeuristicMinT();
+//
+//    @Override
+//    protected void addClusterCandidates(
+//      final List<AutomatonProxy> cluster, final List<Candidate> candidates)
+//    {
+//      final AutomatonProxy chosenAut = Collections.min(cluster, mComparator);
+//      pairAutomaton(chosenAut, cluster, candidates);
+//    }
+//
+//    @Override
+//    protected PreselectingHeuristic getFallbackHeuristic()
+//    {
+//      return new HeuristicMinT();
+//    }
+//  }
 
 
   //#########################################################################
