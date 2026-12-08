@@ -367,6 +367,7 @@
 		      minOccurs="0" maxOccurs="unbounded"/>
         </xs:sequence>
         <xs:attribute name="Deterministic" type="xs:boolean" default="true"/>
+        <xs:attribute name="isInput" type="xs:boolean" use="optional"/>
       </xs:extension>
     </xs:complexContent>
   </xs:complexType>
