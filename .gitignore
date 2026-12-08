@@ -43,3 +43,7 @@ Thumbs.db
 
 # No idea what this is but anyway...
 /platform/detect/
+
+scripts/resources/escet/configuration/org.eclipse.osgi/
+scripts/resources/escet/configuration/org.eclipse.core.runtime/
+scripts/resources/escet/configuration/org.eclipse.equinox.app/
